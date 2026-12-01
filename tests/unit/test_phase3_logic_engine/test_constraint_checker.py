@@ -423,11 +423,12 @@ class TestConstraintChecker:
         checker = ConstraintChecker(arch_graph, code_graph)
         violations = checker.find_circular_violations()
 
-        assert len(violations) > 0
-        # Bounded: at most the cap worth of individual cycles, plus one
-        # cluster-level summary violation.
-        assert len(violations) <= ConstraintChecker.MAX_CYCLES_PER_COMPONENT + 1
-        assert any(v.description and "cluster" in v.description for v in violations)
+        # Over the cap: one cluster-level violation naming every member,
+        # never an arbitrary (run-dependent) sample of individual cycles.
+        assert len(violations) == 1
+        (violation,) = violations
+        assert "cluster" in violation.description
+        assert violation.violation_path == tuple(classes)
 
 
 class TestIntraClassCalls:
@@ -542,3 +543,58 @@ class TestCallsToDeclaredParent:
             v.source_class == "BookRepository" and v.target_class == "BaseRepository"
             for v in violations
         )
+
+
+class TestCycleReportingIsDeterministic:
+    """The same cycle must always be reported the same way, or identical code
+    produces different reports (and a baseline would see a known cycle as new)."""
+
+    def test_cycle_starts_at_alphabetically_first_class(self):
+        arch_graph = ArchitectureGraph()
+        code_graph = ImplementationGraph()
+        for name in ("Zeta", "Alpha"):
+            code_graph.add_class(ClassDefinition(name, "f.py", 1))
+        # Insert the edge starting from Zeta first
+        code_graph.add_call(MethodCall(source_class="Zeta", target_class="Alpha", source_method="m", target_method="n"))
+        code_graph.add_call(MethodCall(source_class="Alpha", target_class="Zeta", source_method="n", target_method="m"))
+
+        (violation,) = ConstraintChecker(arch_graph, code_graph).find_circular_violations()
+
+        assert violation.violation_path == ("Alpha", "Zeta", "Alpha")
+
+    def test_same_report_across_hash_seeds(self):
+        """Set iteration order changes with PYTHONHASHSEED, which used to
+        change which rotation of a cycle was reported - and, past the cap,
+        which cycles were listed at all. Compare fresh processes."""
+        import os
+        import subprocess
+        import sys
+        from pathlib import Path
+
+        script = (
+            "import logging\n"
+            "from archguard.common.logger import set_log_level\n"
+            "set_log_level(logging.ERROR)\n"
+            "from archguard.phase1_symbolic_brain.models import ArchitectureGraph\n"
+            "from archguard.phase2_code_abstraction.models import ClassDefinition, ImplementationGraph, MethodCall\n"
+            "from archguard.phase3_logic_engine.constraint_checker import ConstraintChecker\n"
+            "g = ImplementationGraph()\n"
+            "names = [f'C{i}' for i in range(6)]\n"
+            "for n in names: g.add_class(ClassDefinition(n, 'f.py', 1))\n"
+            "for s in names:\n"
+            "    for t in names:\n"
+            "        if s != t: g.add_call(MethodCall(source_class=s, target_class=t, source_method='m', target_method='m'))\n"
+            "v = ConstraintChecker(ArchitectureGraph(), g).find_circular_violations()\n"
+            "print(sorted(x.violation_path for x in v))\n"
+        )
+        src = str(Path(__file__).resolve().parents[3] / "src")
+        outputs = {
+            subprocess.run(
+                [sys.executable, "-c", script],
+                capture_output=True, text=True, check=True,
+                env={**os.environ, "PYTHONHASHSEED": seed, "PYTHONPATH": src},
+            ).stdout
+            for seed in ("0", "1", "2", "3")
+        }
+
+        assert len(outputs) == 1

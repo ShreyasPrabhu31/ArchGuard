@@ -1,7 +1,8 @@
 """Constraint checker for Phase 3: Logic Engine."""
 
 from collections import deque
-from typing import Set
+from itertools import islice
+from typing import List, Set
 
 import networkx as nx
 
@@ -14,12 +15,12 @@ logger = get_logger(__name__)
 class ConstraintChecker:
     """Checks code against architectural constraints."""
 
-    # Cap on how many individual simple cycles we'll enumerate within a single
-    # strongly-connected component. Enumerating *every* simple cycle in a
-    # densely-connected cluster is combinatorially explosive (the count can
-    # grow factorially with cluster size); the component is still reported as
-    # circular via SCC detection (always O(V+E)) even if detailed enumeration
-    # is cut off.
+    # Max individual cycles listed for a single strongly-connected component.
+    # Enumerating *every* simple cycle in a densely-connected cluster is
+    # combinatorially explosive (the count can grow factorially with cluster
+    # size). A component with more cycles than this is reported as one
+    # cluster-level violation instead - SCC detection (always O(V+E)) still
+    # proves it's circular.
     MAX_CYCLES_PER_COMPONENT = 50
 
     def __init__(self, architecture_graph, code_graph):
@@ -179,16 +180,19 @@ class ConstraintChecker:
 
         Instead: strongly-connected components are found first (O(V+E),
         always cheap) — any SCC with more than one node is definitively
-        circular, no enumeration required. Individual cycles within an SCC
-        are then enumerated for detail, up to MAX_CYCLES_PER_COMPONENT; if a
-        component has more than that, enumeration stops but the component is
-        still reported as circular, just without every individual cycle listed.
+        circular, no enumeration required. A component with at most
+        MAX_CYCLES_PER_COMPONENT cycles has every cycle listed; a larger one
+        is reported as a single cluster-level violation naming all its
+        classes. Never listing a partial sample keeps the report identical
+        from run to run - which cycles networkx yields first varies between
+        runs, so a truncated list would too.
 
         Returns:
             Set of Violation objects for circular dependencies
         """
         violations: Set[Violation] = set()
         code_graph_nx = self.code_graph.to_networkx()
+        limit = self.MAX_CYCLES_PER_COMPONENT
 
         for component in nx.strongly_connected_components(code_graph_nx):
             # A single class is never a circular dependency on its own -
@@ -196,40 +200,51 @@ class ConstraintChecker:
             if len(component) < 2:
                 continue
 
-            subgraph = code_graph_nx.subgraph(component)
-            cycles_found = 0
+            # Pull at most one past the limit: enough to know whether the
+            # component exceeds it, without enumerating the whole explosion.
+            cycles = list(islice(nx.simple_cycles(code_graph_nx.subgraph(component)), limit + 1))
 
-            for cycle in nx.simple_cycles(subgraph):
-                if len(cycle) < 2:
-                    continue
-                cycle_path = tuple(cycle) + (cycle[0],)
+            if len(cycles) > limit:
+                logger.warning(
+                    f"Circular-dependency cluster of {len(component)} classes has "
+                    f"more than {limit} cycles; reporting the cluster as a whole "
+                    f"instead of listing individual cycles."
+                )
+                members = sorted(component)
+                violations.add(Violation(
+                    type="CIRCULAR_DEPENDENCY",
+                    source_class=members[0],
+                    target_class=members[-1],
+                    violation_path=tuple(members),
+                    severity="critical",
+                    description=(
+                        f"{len(component)} classes form a circular-dependency cluster "
+                        f"with more than {limit} distinct cycles"
+                    ),
+                ))
+                continue
+
+            for cycle in cycles:
+                cycle = self._canonical_cycle(cycle)
                 violations.add(Violation(
                     type="CIRCULAR_DEPENDENCY",
                     source_class=cycle[0],
                     target_class=cycle[-1],
-                    violation_path=cycle_path,
+                    violation_path=tuple(cycle) + (cycle[0],),
                     severity="critical",
                 ))
-                cycles_found += 1
-                if cycles_found >= self.MAX_CYCLES_PER_COMPONENT:
-                    logger.warning(
-                        f"Circular-dependency cluster of {len(component)} classes has "
-                        f"more than {self.MAX_CYCLES_PER_COMPONENT} cycles; stopped "
-                        f"enumerating individual cycles to avoid combinatorial blowup. "
-                        f"The cluster itself is still definitively circular."
-                    )
-                    violations.add(Violation(
-                        type="CIRCULAR_DEPENDENCY",
-                        source_class=min(component),
-                        target_class=max(component),
-                        violation_path=tuple(sorted(component)),
-                        severity="critical",
-                        description=(
-                            f"{len(component)} classes form a circular-dependency "
-                            f"cluster with more cycles than were enumerated individually"
-                        ),
-                    ))
-                    break
 
         logger.info(f"Found {len(violations)} circular violations")
         return violations
+
+    @staticmethod
+    def _canonical_cycle(cycle: List[str]) -> List[str]:
+        """Rotate a cycle to start at its alphabetically first class.
+
+        A -> B -> A and B -> A -> B are the same cycle; without this, which
+        rotation got reported varied from run to run, so identical code
+        produced different reports (and a baseline would see a known cycle
+        as new).
+        """
+        start = cycle.index(min(cycle))
+        return cycle[start:] + cycle[:start]
