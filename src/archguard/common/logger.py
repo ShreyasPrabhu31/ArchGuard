@@ -1,8 +1,19 @@
-"""Logging configuration for ArchGuard."""
+"""Logging configuration for ArchGuard.
+
+Every ArchGuard logger is a child of the "archguard" package logger, which
+owns the single handler. Module loggers carry no level or handler of their
+own, so set_log_level() on the package logger controls all of them at once.
+
+Logs go to stderr, keeping stdout free for actual results - e.g. so the
+CLI's output can be piped or redirected without log lines mixed in.
+"""
 
 import logging
 import sys
 from typing import Optional
+
+PACKAGE_LOGGER_NAME = "archguard"
+DEFAULT_LEVEL = logging.INFO
 
 # Define color codes for terminal output
 _COLORS = {
@@ -48,35 +59,37 @@ class ColoredFormatter(logging.Formatter):
         return super().format(record)
 
 
-def get_logger(name: str, level: int = logging.INFO) -> logging.Logger:
-    """Get or create a logger for ArchGuard.
+def _configure_package_logger() -> logging.Logger:
+    """Attach the one shared handler to the package logger (only once).
+
+    propagate is off so an application that also configures the root
+    logger doesn't print every ArchGuard message twice.
+    """
+    package_logger = logging.getLogger(PACKAGE_LOGGER_NAME)
+    if not package_logger.handlers:
+        handler = logging.StreamHandler(sys.stderr)
+        handler.setFormatter(ColoredFormatter(use_color=sys.stderr.isatty()))
+        package_logger.addHandler(handler)
+        package_logger.setLevel(DEFAULT_LEVEL)
+        package_logger.propagate = False
+    return package_logger
+
+
+def get_logger(name: str, level: Optional[int] = None) -> logging.Logger:
+    """Get a logger for an ArchGuard module.
 
     Args:
-        name: Logger name (typically __name__)
-        level: Logging level (default: INFO)
+        name: Logger name (typically __name__, so it nests under "archguard")
+        level: Optional per-logger level override. Leave unset so the
+            logger follows set_log_level().
 
     Returns:
-        Configured logger instance
+        Logger instance
     """
+    _configure_package_logger()
     logger = logging.getLogger(name)
-    logger.setLevel(level)
-
-    # Check if logger already has handlers to avoid duplication
-    if not logger.handlers:
-        # Create console handler
-        handler = logging.StreamHandler(sys.stdout)
-        handler.setLevel(level)
-
-        # Determine if we're in a terminal
-        use_color = sys.stdout.isatty()
-
-        # Create formatter
-        formatter = ColoredFormatter(use_color=use_color)
-        handler.setFormatter(formatter)
-
-        # Add handler to logger
-        logger.addHandler(handler)
-
+    if level is not None:
+        logger.setLevel(level)
     return logger
 
 
@@ -84,11 +97,6 @@ def set_log_level(level: int) -> None:
     """Set log level for all ArchGuard loggers.
 
     Args:
-        level: Logging level to set (e.g., logging.DEBUG, logging.INFO)
+        level: Logging level to set (e.g., logging.DEBUG, logging.WARNING)
     """
-    archguard_logger = logging.getLogger("archguard")
-    archguard_logger.setLevel(level)
-
-    # Update all handlers in the archguard logger
-    for handler in archguard_logger.handlers:
-        handler.setLevel(level)
+    _configure_package_logger().setLevel(level)
