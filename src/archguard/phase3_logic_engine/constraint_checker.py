@@ -52,6 +52,10 @@ class ConstraintChecker:
             # asserting a violation off of one would be asserting a guess.
             if not getattr(call, "is_resolved", True):
                 continue
+            # A class calling its own methods isn't a dependency between
+            # classes, so the architecture has nothing to say about it.
+            if call.source_class == call.target_class:
+                continue
 
             source_class = call.source_class
             target_class = call.target_class
@@ -187,16 +191,9 @@ class ConstraintChecker:
         code_graph_nx = self.code_graph.to_networkx()
 
         for component in nx.strongly_connected_components(code_graph_nx):
+            # A single class is never a circular dependency on its own -
+            # calling its own methods is internal behavior, not a cycle.
             if len(component) < 2:
-                node = next(iter(component))
-                if code_graph_nx.has_edge(node, node):
-                    violations.add(Violation(
-                        type="CIRCULAR_DEPENDENCY",
-                        source_class=node,
-                        target_class=node,
-                        violation_path=(node, node),
-                        severity="critical",
-                    ))
                 continue
 
             subgraph = code_graph_nx.subgraph(component)

@@ -428,3 +428,68 @@ class TestConstraintChecker:
         # cluster-level summary violation.
         assert len(violations) <= ConstraintChecker.MAX_CYCLES_PER_COMPONENT + 1
         assert any(v.description and "cluster" in v.description for v in violations)
+
+
+class TestIntraClassCalls:
+    """A class calling its own methods is internal behavior, not a
+    dependency between classes - it must never be reported."""
+
+    def _graph_with_self_call(self):
+        arch_graph = ArchitectureGraph()
+        arch_graph.add_class(ArchitectureClass("Repo", "data"))
+
+        code_graph = ImplementationGraph()
+        code_graph.add_class(ClassDefinition("Repo", "repo.py", 1))
+        code_graph.add_call(MethodCall(
+            source_class="Repo", target_class="Repo",
+            source_method="find", target_method="get",
+            resolution_method="direct_self",
+        ))
+        return arch_graph, code_graph
+
+    def test_self_call_is_not_a_direct_violation(self):
+        arch_graph, code_graph = self._graph_with_self_call()
+
+        assert ConstraintChecker(arch_graph, code_graph).find_violations() == set()
+
+    def test_self_call_is_not_a_circular_dependency(self):
+        """Regression: a single class calling itself used to be reported as a
+        critical CIRCULAR_DEPENDENCY."""
+        arch_graph, code_graph = self._graph_with_self_call()
+
+        assert ConstraintChecker(arch_graph, code_graph).find_circular_violations() == set()
+
+    def test_self_call_from_real_code_produces_no_violations(self):
+        """End to end through extraction: the exact case that produced a
+        DIRECT_VIOLATION and a CIRCULAR_DEPENDENCY before the fix."""
+        from archguard.phase2_code_abstraction.code_graph_builder import CodeGraphBuilder
+        from archguard.phase2_code_abstraction.extractors.python_extractor import PythonExtractor
+        from archguard.phase3_logic_engine.violation_detector import ViolationDetector
+
+        code = (
+            "class Repo:\n"
+            "    def get(self, k):\n"
+            "        return k\n"
+            "    def find(self, k):\n"
+            "        return self.get(k)\n"
+        )
+        arch_graph = ArchitectureGraph()
+        arch_graph.add_class(ArchitectureClass("Repo", "data"))
+        code_graph = CodeGraphBuilder.build_from_extracted(
+            PythonExtractor().extract_from_string(code)
+        )
+
+        assert ViolationDetector.detect(arch_graph, code_graph) == set()
+
+    def test_real_two_class_cycle_still_detected(self):
+        """The fix must not hide genuine cycles between different classes."""
+        arch_graph = ArchitectureGraph()
+        code_graph = ImplementationGraph()
+        code_graph.add_class(ClassDefinition("A", "a.py", 1))
+        code_graph.add_class(ClassDefinition("B", "b.py", 1))
+        code_graph.add_call(MethodCall(source_class="A", target_class="B", source_method="m", target_method="n"))
+        code_graph.add_call(MethodCall(source_class="B", target_class="A", source_method="n", target_method="m"))
+
+        violations = ConstraintChecker(arch_graph, code_graph).find_circular_violations()
+
+        assert any(v.type == "CIRCULAR_DEPENDENCY" for v in violations)

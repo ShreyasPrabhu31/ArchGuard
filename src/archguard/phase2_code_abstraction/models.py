@@ -53,6 +53,12 @@ class MethodCall:
         """Whether the target class is trustworthy enough to check for violations."""
         return self.resolution_method != "unresolved"
 
+    @property
+    def is_intra_class(self) -> bool:
+        """A class calling its own (or inherited) methods - internal behavior,
+        not a dependency between classes, so never an architecture concern."""
+        return self.source_class == self.target_class
+
 @dataclass
 class CallTrace:
     """Represents a trace of method calls."""
@@ -83,9 +89,13 @@ class ImplementationGraph:
         class is a guess, not an observed fact, and would otherwise pollute
         traversal-based checks (transitive/circular detection) with nodes
         that don't correspond to real classes.
+
+        Intra-class calls (``self.method()``) are likewise kept but not made
+        edges: graph edges model dependencies *between* classes, and a
+        self-loop would otherwise be reported as a circular dependency.
         """
         self.calls.add(call)
-        if call.is_resolved:
+        if call.is_resolved and not call.is_intra_class:
             self.graph.add_edge(
                 call.source_class,
                 call.target_class,
