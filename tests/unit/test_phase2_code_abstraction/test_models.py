@@ -241,3 +241,22 @@ class TestMethodCallResolution:
     def test_unresolved_call_is_not_resolved(self):
         call = MethodCall("A", "m1", "guess", resolution_method="unresolved")
         assert call.is_resolved is False
+
+
+class TestIntraClassCallEdges:
+    def test_self_call_kept_in_calls_but_not_a_graph_edge(self):
+        graph = ImplementationGraph()
+        graph.add_class(ClassDefinition("Repo", "repo.py", 1))
+        call = MethodCall("Repo", "find", "Repo", target_method="get", resolution_method="direct_self")
+
+        graph.add_call(call)
+
+        assert call in graph.calls  # still visible as a fact
+        assert not graph.graph.has_edge("Repo", "Repo")  # but not a dependency
+        assert call.is_intra_class
+
+    def test_cross_class_call_is_still_an_edge(self):
+        graph = ImplementationGraph()
+        graph.add_call(MethodCall("A", "m", "B", resolution_method="type_annotated"))
+
+        assert graph.graph.has_edge("A", "B")

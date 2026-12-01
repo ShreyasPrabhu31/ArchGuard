@@ -1,192 +1,213 @@
 # ArchGuard
 
-ArchGuard is a course project prototype for detecting architectural drift in Python code. It represents an intended architecture as a directed graph, extracts implementation-level dependencies from Python source code, and compares the two graphs to identify calls that violate the architecture specification.
+[![Tests](https://github.com/ShreyasPrabhu31/ArchGuard/actions/workflows/tests.yml/badge.svg)](https://github.com/ShreyasPrabhu31/ArchGuard/actions/workflows/tests.yml)
 
-The project is framed as a neuro-symbolic system, but the current repository is mostly the symbolic portion of that system. Phase 4 contains placeholder modules for LLM-based explanation generation and is not yet a working Gemini integration.
+ArchGuard is a course project prototype for detecting architectural drift in Python code. You describe the intended architecture as a PlantUML diagram; ArchGuard extracts the dependencies actually present in the code, compares the two graphs, and reports every call that breaks the architecture. Optionally, a language model then explains each violation and suggests a fix.
 
-## Current Status
+It is a neuro-symbolic system: the symbolic part (Phases 1–3) decides what is a violation, deterministically. The neural part (Phase 4, Google Gemini) only explains violations that were already found, and never decides on its own.
 
-Implemented or partially implemented:
+## Quick Start
 
-- Phase 1: PlantUML architecture parsing.
-- Phase 1: Architecture graph construction with NetworkX.
-- Phase 2: Python source parsing using Python's built-in `ast` module.
-- Phase 2: Extraction of classes, methods, method calls, and implementation dependency graphs.
-- Phase 3: Deterministic constraint checking between architecture and implementation graphs.
-- Phase 3: Direct, transitive, and circular violation models.
-- Phase 3: JSON-like and human-readable trace/report generation utilities.
-- Phase 4: Data models and placeholder classes for prompts, Gemini calls, and explanation formatting.
+```bash
+pip install -e .
+archguard analyze --architecture examples/bookstore/architecture.puml --code examples/bookstore/drifted
+```
 
-Not currently implemented:
+```text
+Analysis complete. 6 violations found.
+Violations written to violations.json
+```
 
-- A working end-to-end `ArchGuard` facade in `src/archguard/core.py`.
-- A packaged command-line command such as `archguard analyze`.
-- Real Gemini API calls.
-- Real prompt generation or response parsing for Phase 4.
-- Multi-language parsing beyond Python.
-- Production-scale evaluation on large repositories.
-- A complete example application in the `examples/` directory.
+The [bookstore example](examples/bookstore/) walks through that output: what each violation means, how confident ArchGuard is about it, and how to fix it.
+
+## How It Works
+
+| Phase | Input → Output | What it does |
+|---|---|---|
+| 1. Symbolic Brain | PlantUML → architecture graph | Parses layers (`package` blocks), classes, and relationships: dependency (`-->`, `..>`), composition (`*--`), aggregation (`o--`), inheritance (`<\|--`) and realization (`<\|..`). |
+| 2. Code Abstraction | Python source → implementation graph | Walks each file's AST and records which class calls which, resolving each call target and recording how confidently it was resolved. |
+| 3. Logic Engine | both graphs → violations | Reports direct violations, transitive violations and circular dependencies. |
+| 4. Neuro-Symbolic Handoff | violations → explanations | Sends violations to Gemini for plain-language explanations and fix suggestions (optional). |
+
+### What counts as a violation
+
+- **Direct violation**: class A calls class B, but the architecture has no arrow from A to B.
+- **Transitive violation**: A can reach C through other classes, but *every* route there passes through at least one forbidden call. If any fully permitted route exists, it is not a violation.
+- **Circular dependency**: classes that depend on each other in a cycle. Large clusters with more than 50 distinct cycles are reported once as a whole cluster rather than cycle by cycle.
+
+A class calling its own methods is never a violation. A subclass may call its parent when the architecture declares that inheritance (e.g. `super().__init__()`); the parent may not call the child.
+
+### Confidence
+
+Each violation carries a `confidence` reflecting how the call behind it was identified:
+
+- **high**: stated in the code (a type annotation, `self.x = SomeClass()`, an explicit import, a `super()` call).
+- **medium**: inferred from naming, such as an unannotated `order_service` parameter matching the only class named `OrderService`.
+- **low**: inferred from a looser name match that was still unambiguous.
+
+Calls ArchGuard can't resolve at all are never reported as violations: asserting a violation from a guess would mean presenting a guess as fact.
+
+## Installation
+
+Requires Python 3.10 or newer. CI tests every change on Python 3.10, 3.11 and 3.12.
+
+```bash
+python -m venv venv
+source venv/bin/activate        # Windows: venv\Scripts\activate
+pip install -e ".[dev]"         # or `pip install -e .` without the dev tools
+```
+
+This installs the `archguard` command.
+
+## Usage
+
+### Command line
+
+```bash
+# Check code (a file or a directory) against an architecture
+archguard analyze --architecture arch.puml --code src/
+
+# Write the results somewhere other than ./violations.json
+archguard analyze --architecture arch.puml --code src/ --output reports/drift.json
+
+# Show progress (-v) or full debug output (-vv)
+archguard -v analyze --architecture arch.puml --code src/
+
+# Parse an architecture and export it as JSON
+archguard export-architecture --architecture arch.puml --output architecture.json
+```
+
+`python -m archguard ...` works the same way as the installed command.
+
+Results go to stdout and logs to stderr. By default only warnings and errors are logged.
+
+**Exit codes**, for failing a CI build when code drifts from its architecture:
+
+| Code | Meaning |
+|---|---|
+| `0` | No violations |
+| `1` | Violations found |
+| `2` | Error: missing file, invalid architecture, or code that doesn't parse |
+
+**Optional flags for `analyze`:**
+
+- `--explain`: ask Gemini to explain each violation and suggest a fix. Needs an API key via `--api-key` or the `GEMINI_API_KEY` environment variable. If the key is missing or the API fails, the violations are still reported and the explanations are skipped with a warning.
+- `--cache` / `--cache-dir`: cache each file's extraction results, keyed by file content, so unchanged files aren't re-parsed on the next run.
+
+### Python API
+
+```python
+from archguard.core import ArchGuard
+
+referee = ArchGuard()
+referee.load_architecture("examples/bookstore/architecture.puml")
+violations, explanations = referee.analyze("examples/bookstore/drifted")
+
+for v in sorted(violations, key=lambda v: (v.type, v.source_class, v.target_class)):
+    print(f"{v.type:21} {v.source_class} -> {v.target_class} (confidence: {v.confidence})")
+
+referee.export_violations("violations.json", violations)
+```
+
+`analyze()` also accepts `explain=True`, `api_key=...`, `use_cache=True`, `cache_dir=...` and `max_workers=...` (parallel extraction for larger projects).
+
+Each phase can also be used on its own:
+
+```python
+from pathlib import Path
+
+from archguard.phase1_symbolic_brain.plantuml_parser import PlantUMLParser
+from archguard.phase1_symbolic_brain.graph_builder import GraphBuilder
+from archguard.phase2_code_abstraction.extractors.python_extractor import PythonExtractor
+from archguard.phase2_code_abstraction.code_graph_builder import CodeGraphBuilder
+from archguard.phase3_logic_engine.violation_detector import ViolationDetector
+
+architecture = GraphBuilder.build_from_parsed(
+    PlantUMLParser().parse("examples/bookstore/architecture.puml")
+)
+files = [str(p) for p in sorted(Path("examples/bookstore/drifted").rglob("*.py"))]
+implementation = CodeGraphBuilder.build_from_extracted(PythonExtractor().extract_from_files(files))
+
+violations = ViolationDetector.detect(architecture, implementation)
+```
 
 ## Repository Layout
 
 ```text
 ArchGuard/
   src/archguard/
-    common/
-      Shared exceptions, constants, logging, and graph helpers.
-    phase1_symbolic_brain/
-      PlantUML parsing, architecture models, and architecture graph builder.
-    phase2_code_abstraction/
-      Python AST parsing, code fact extraction, and implementation graph builder.
-    phase3_logic_engine/
-      Constraint checking, violation detection, trace generation, and reports.
-    phase4_neuro_symbolic/
-      Placeholder Gemini client, prompt generator, explanation formatter, and models.
-    core.py
-      Intended top-level orchestrator, currently mostly placeholder code.
+    cli.py                    `archguard` command: argument parsing, exit codes
+    core.py                   ArchGuard class: runs the four phases end to end
+    common/                   Shared exceptions, constants, logging, graph helpers
+    phase1_symbolic_brain/    PlantUML parser, architecture models and graph
+    phase2_code_abstraction/  AST walker, extractors, extraction cache, implementation graph
+    phase3_logic_engine/      Constraint checking, violation detection, reports
+    phase4_neuro_symbolic/    Gemini client, prompt generator, response parsing
+  examples/bookstore/         Runnable example: a compliant and a drifted version of one app
   tests/
-    unit/
-      Unit tests for phases 1, 2, and 3.
-    integration/
-      End-to-end tests for the implemented phase-level pipelines.
-    fixtures/
-      Sample PlantUML architectures and Python source files.
-```
-
-## Installation
-
-Requirements:
-
-- Python 3.10 or newer.
-- `pip`.
-
-Set up the project:
-
-```bash
-python -m venv venv
-venv\Scripts\activate
-pip install -e ".[dev]"
-```
-
-On macOS or Linux, activate the virtual environment with:
-
-```bash
-source venv/bin/activate
+    unit/                     Per-module tests
+    integration/              Phase-to-phase tests
+    e2e/                      Full pipeline on the bookstore example
+    fixtures/                 Sample architectures and Python files
+  .github/workflows/          CI: runs the test suite on Python 3.10–3.12
 ```
 
 ## Running Tests
 
-Run the test suite:
-
 ```bash
-pytest -q
+pytest
 ```
 
-Latest local test run:
-
-```text
-Command: .\venv\Scripts\python.exe -m pytest -q
-Environment: Windows, Python 3.13.7, pytest 9.0.2
-Collected: 254 tests
-Result: 214 passed, 40 errors
-```
-
-Important note: the 40 errors in the latest run were setup-time `PermissionError` failures when pytest tried to create temporary directories under:
-
-```text
-C:\Users\aksha\AppData\Local\Temp\pytest-of-aksha
-```
-
-These errors affected tests that use pytest temporary fixtures such as `tmp_path`. In the same run, the Phase 3 integration and unit tests completed successfully. Because the temp-directory issue prevents the full suite from running cleanly in this environment, this README does not claim a final passing percentage.
-
-## Using the Implemented Components
-
-The top-level `ArchGuard` class in `core.py` is not yet functional. Use the phase-level modules directly for now.
-
-### Parse a PlantUML Architecture
-
-```python
-from archguard.phase1_symbolic_brain.plantuml_parser import PlantUMLParser
-from archguard.phase1_symbolic_brain.graph_builder import GraphBuilder
-
-parser = PlantUMLParser()
-parsed = parser.parse("tests/fixtures/sample_architectures/simple_layered.puml")
-
-architecture_graph = GraphBuilder.build_from_parsed(parsed)
-```
-
-### Extract a Python Implementation Graph
-
-```python
-from archguard.phase2_code_abstraction.extractors.python_extractor import PythonExtractor
-from archguard.phase2_code_abstraction.code_graph_builder import CodeGraphBuilder
-
-extractor = PythonExtractor()
-extraction = extractor.extract_from_file("tests/fixtures/sample_code/simple_service.py")
-
-implementation_graph = CodeGraphBuilder.build_from_extracted(
-    extraction,
-    "tests/fixtures/sample_code/simple_service.py",
-)
-```
-
-### Detect Violations
-
-```python
-from archguard.phase3_logic_engine.constraint_checker import ConstraintChecker
-from archguard.phase3_logic_engine.violation_detector import ViolationDetector
-
-checker = ConstraintChecker(architecture_graph, implementation_graph)
-direct_violations = checker.find_violations()
-
-all_violations = ViolationDetector.detect(architecture_graph, implementation_graph)
-```
-
-The exact method names may vary across phase modules as the code is still a prototype. The test files under `tests/unit/` and `tests/integration/` are currently the most reliable examples of supported usage.
+The same suite runs in GitHub Actions on every pull request and every push to `main`, across Python 3.10, 3.11 and 3.12. The badge at the top shows the latest result on `main`.
 
 ## Design Decisions
 
-### PlantUML as the Architecture Input
+### PlantUML as the architecture input
 
-ArchGuard uses PlantUML because it is text-based, version-control friendly, and easy to pair with a source repository. This lets an architecture diagram become a lightweight knowledge base.
+PlantUML is text-based, version-control friendly, and easy to keep next to the code, so an architecture diagram becomes a lightweight knowledge base.
 
-Effect on performance and implementation: the current parser uses regular expressions, which keeps the implementation simple and fast for course-sized examples. The tradeoff is that it only supports the PlantUML patterns covered by the parser and tests; it is not a complete PlantUML grammar.
+Effect: the parser is regex-based and single-pass, which keeps it simple and fast. The tradeoff is that it supports the PlantUML constructs covered by the parser and its tests, not the full PlantUML grammar.
 
-### Graphs as the Shared Representation
+### Graphs as the shared representation
 
-Both the intended architecture and the extracted implementation are represented as directed graphs. A node represents a class or component, and an edge represents an allowed or observed dependency.
+Both the intended architecture and the implementation are directed graphs: nodes are classes, edges are allowed or observed dependencies.
 
-Effect on performance and implementation: direct violation checking is simple and deterministic because the core operation is edge membership. This gives predictable behavior and makes the reasoning easy to inspect. The tradeoff is that the quality of the result depends heavily on how accurately the architecture and implementation graphs are built.
+Effect: violation checks are deterministic graph operations, so results are predictable and easy to trace. The tradeoff is that results are only as good as the two graphs. A dependency ArchGuard can't see can't be checked.
 
-### Python `ast` Instead of Tree-Sitter in the Current Code
+### Confidence instead of silent guessing
 
-The repository includes `tree-sitter` as a dependency, but the current parser wrapper uses Python's built-in `ast` module for Python source code.
+When ArchGuard can't be certain which class a call targets, it records how it decided (annotation, import, name match) rather than presenting every resolution as equally certain. Ambiguous guesses, where several classes could match, are marked unresolved instead of picking one, and unresolved calls are never reported as violations.
 
-Effect on performance and implementation: `ast` avoids extra parser setup and is enough for Python-only experiments. The tradeoff is that Java, TypeScript, Go, and other languages are not currently supported, and the system cannot claim language-agnostic parsing yet.
+Effect: fewer false positives and an honest confidence signal per violation. The tradeoff is lower recall on code without type annotations or with ambiguous naming.
 
-### Deterministic Symbolic Detection Before Neural Explanation
+### Python `ast` instead of Tree-sitter
 
-The intended architecture is that symbolic code detects violations first, and an LLM explains already-detected violations afterward.
+`tree-sitter` is a dependency, but Python source is parsed with Python's built-in `ast` module, which is exact for Python and needs no grammar setup. Extractors implement a common `Extractor` interface (`phase2_code_abstraction/extractors/base.py`), so other languages can be added without changing the rest of the pipeline.
 
-Effect on performance and implementation: Phase 3 is deterministic and does not depend on API latency. Phase 4 would add developer-friendly explanations, but it is not currently implemented, so the repository should not claim working LLM explanations.
+Effect: accurate Python support today. The tradeoff is that Python is currently the only supported language.
 
-### Modular Phases
+### Deterministic detection before neural explanation
 
-The project is split into four phases so each phase can be developed and tested separately.
+The symbolic phases decide what is a violation. The language model only explains violations already found, and its responses are constrained to a JSON schema.
 
-Effect on performance and implementation: this made the test suite easier to organize and made Phase 3 independently usable. The tradeoff is that the project currently lacks a completed orchestrator that connects all phases into one user-facing workflow.
+Effect: detection is deterministic and doesn't depend on API availability, latency or cost. Phase 4 is optional and fails soft: an API failure never discards the violations Phases 1–3 found.
+
+### Modular phases
+
+The project is split into four phases with typed hand-offs between them, so each can be developed and tested separately, and `core.py` connects them into one workflow.
 
 ## Known Limitations
 
-- The top-level pipeline in `core.py` is incomplete.
-- The command-line examples from earlier project drafts are not currently supported as installed commands.
-- Phase 4 is a scaffold, not a working Gemini integration.
-- The system only analyzes explicit Python call relationships that the AST extractor can see.
-- It does not analyze runtime dispatch, reflection, dependency injection containers, configuration-driven calls, dynamic imports, or generated code.
-- The PlantUML parser supports a limited subset of PlantUML syntax.
-- The current evaluation is based on small test fixtures, not production-sized repositories.
-- The repository has empty `docs/` and `examples/` directories at the time of this README update.
-- Current test results are affected by a local pytest temporary-directory permission issue.
+- **Python only.** Other languages would need their own `Extractor` implementation.
+- **Static analysis only.** Runtime dispatch, reflection, dependency-injection containers, configuration-driven calls, dynamic imports, wildcard imports (`from x import *`) and qualified calls like `module.ClassName()` aren't seen.
+- **One node per class name.** The architecture has no notion of modules, so two classes with the same name in different modules are treated as one (ArchGuard logs a warning when this happens).
+- **Derived confidence.** Transitive and circular violations don't yet inherit confidence from the inferred calls they're built on, so they can report `high` when the underlying call was only `medium`.
+- **No baseline or suppression.** There is not yet a way to accept existing violations so only new ones are reported, or to suppress a specific one.
+- **Violation locations are partial.** Violations don't record the file they occur in yet.
+- **Fix suggestions are text.** Phase 4 suggests fixes in prose, not as code patches.
+- **Partial PlantUML support.** Only the constructs listed in "How It Works" are parsed.
+- **Limited evaluation.** Tested on fixtures and the bookstore example, not on large real-world codebases.
+- **CI runs tests only.** Formatting (`black`, `isort`) and type checks (`mypy`) aren't enforced yet.
 
 ## Academic Context
 
@@ -194,17 +215,17 @@ ArchGuard was developed for a knowledge-based AI course project. The project dem
 
 - Knowledge representation through architecture graphs.
 - Constraint checking over symbolic graph structures.
-- The intended neuro-symbolic pattern of symbolic detection followed by neural explanation.
+- The neuro-symbolic pattern of symbolic detection followed by neural explanation.
 - Practical lessons about where deterministic methods are useful in AI-assisted software engineering workflows.
 
 ## Code Authorship and External Code
 
-The project code in `src/archguard` and `tests` is project implementation code. External code is used through normal Python package dependencies, including NetworkX, pytest, and Google Generative AI client libraries. No third-party source files are intentionally vendored into this repository.
+The project code in `src/archguard`, `tests` and `examples` is project implementation code. External code is used through normal Python package dependencies, including NetworkX, pytest, and Google's `google-genai` client library. No third-party source files are intentionally vendored into this repository.
 
 ## Disclaimer About Claims, Assumptions, and Missing Work
 
-This repository should be described as a prototype, not a production-ready tool. The central assumption is that the intended architecture can be represented as a reasonably complete PlantUML dependency graph, and that architectural drift can be detected by comparing explicit implementation edges against that graph. If the specification is incomplete, outdated, or too abstract, ArchGuard may report misleading violations or miss real design problems.
+This repository should be described as a prototype, not a production-ready tool. The central assumption is that the intended architecture can be represented as a reasonably complete PlantUML dependency graph, and that architectural drift can be detected by comparing explicit implementation dependencies against that graph. If the specification is incomplete, outdated, or too abstract, ArchGuard may report misleading violations or miss real design problems.
 
-The current implementation also assumes Python source code and mostly explicit call relationships. It does not yet address dynamic language behavior, large repositories, multi-language projects, framework-specific dependency injection, or real developer studies of whether explanations improve comprehension. Claims about scalability, false positives, and usefulness should therefore be limited to the tested fixture setting unless additional experiments are added.
+The implementation assumes Python source code and mostly explicit call relationships. It has not been evaluated on large repositories, multi-language projects or framework-specific dependency injection, and there have been no developer studies of whether its explanations improve comprehension. Claims about scalability, false-positive rates and usefulness should be limited to the tested fixture and example settings unless further experiments are added.
 
-The intended LLM explanation layer is not complete in this codebase. Any project paper or presentation should clearly distinguish implemented symbolic detection from planned or scaffolded Gemini-based explanation.
+The Gemini explanation layer is implemented, but its output depends on the model and is not deterministic. Any project paper or presentation should distinguish the deterministic symbolic detection from the model-generated explanations.

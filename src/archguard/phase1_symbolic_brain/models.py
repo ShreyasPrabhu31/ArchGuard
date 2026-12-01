@@ -98,12 +98,11 @@ class ArchitectureGraph:
 
         Every edge is kept in `self.edges` regardless of type, so callers can
         still inspect the full relationship structure (e.g. inheritance
-        hierarchies). But only relations representing genuine usage or
-        ownership (`PERMISSION_GRANTING_RELATIONS`) are added to the
-        traversable graph that `is_edge_allowed`/`get_allowed_targets` use —
-        inheritance and realization are type relationships, not permission
-        for one class to call the other's methods, so they stay structural
-        metadata rather than becoming a constraint-checking shortcut.
+        hierarchies). Edges whose type is in `PERMISSION_GRANTING_RELATIONS`
+        are also added to the traversable graph that
+        `is_edge_allowed`/`get_allowed_targets` use, in their stored
+        direction only - so an inheritance edge (child -> parent) lets the
+        child call its parent, never the reverse.
 
         Args:
             edge: ArchitectureEdge object to add

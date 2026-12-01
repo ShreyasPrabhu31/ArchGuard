@@ -1,0 +1,31 @@
+@startuml
+' Bookstore - intended architecture.
+' Requests flow API -> Service -> Data. Controllers never touch
+' repositories directly, and services don't depend on each other
+' except where an arrow says so.
+
+package "API Layer" {
+  class BookController
+  class OrderController
+}
+
+package "Service Layer" {
+  class BookService
+  class OrderService
+}
+
+package "Data Layer" {
+  class BaseRepository
+  class BookRepository
+  class OrderRepository
+}
+
+BookController --> BookService : browse the catalog
+OrderController --> OrderService : place orders
+OrderService --> BookService : check price and reserve stock
+BookService --> BookRepository : read and update books
+OrderService --> OrderRepository : store orders
+
+BaseRepository <|-- BookRepository
+BaseRepository <|-- OrderRepository
+@enduml

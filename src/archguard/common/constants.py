@@ -55,12 +55,16 @@ RELATION_TYPES = (
     "aggregation",   # o-- or --o : source has target (weak ownership)
 )
 
-# Inheritance and realization are type relationships (is-a), not usage
-# permissions - a subclass calling its own inherited methods isn't "calling
-# into" the superclass in the sense a dependency arrow constrains. Only
-# relations that represent genuine usage/ownership grant call permission in
-# Phase 3's constraint checking.
-PERMISSION_GRANTING_RELATIONS = frozenset({"calls", "dependency", "composition", "aggregation"})
+# Relations that grant call permission in Phase 3, always in the edge's
+# stored direction (the parser normalizes every edge to source -> target).
+# Inheritance and realization are included because in UML the child depends
+# on its parent: a subclass calling its declared superclass (super().__init__(),
+# Parent.method(self)) is part of the declared relationship. Edges are
+# directional, so the parent may NOT call the child, and inheritance never
+# permits calls to any other class.
+PERMISSION_GRANTING_RELATIONS = frozenset(
+    {"calls", "dependency", "composition", "aggregation", "inheritance", "realization"}
+)
 
 # Log levels
 LOG_LEVELS = {
