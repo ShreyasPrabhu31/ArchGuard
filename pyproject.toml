@@ -50,9 +50,14 @@ Documentation = "https://github.com/your-org/archguard/tree/main/docs"
 Repository = "https://github.com/your-org/archguard.git"
 Issues = "https://github.com/your-org/archguard/issues"
 
+[project.scripts]
+archguard = "archguard.cli:main"
+
 [tool.setuptools]
-packages = ["archguard"]
 package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
 
 [tool.setuptools.package-data]
 archguard = ["py.typed"]
