@@ -45,10 +45,10 @@ dev = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/your-org/archguard"
-Documentation = "https://github.com/your-org/archguard/tree/main/docs"
-Repository = "https://github.com/your-org/archguard.git"
-Issues = "https://github.com/your-org/archguard/issues"
+Homepage = "https://github.com/ShreyasPrabhu31/ArchGuard"
+Documentation = "https://github.com/ShreyasPrabhu31/ArchGuard#readme"
+Repository = "https://github.com/ShreyasPrabhu31/ArchGuard.git"
+Issues = "https://github.com/ShreyasPrabhu31/ArchGuard/issues"
 
 [project.scripts]
 archguard = "archguard.cli:main"
