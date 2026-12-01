@@ -216,80 +216,19 @@ class ArchGuard:
 
 
 def main():
-    """Main entry point for ArchGuard CLI."""
-    import argparse
+    """Backward-compatible entry point for `python -m archguard.core`.
 
-    parser = argparse.ArgumentParser(
-        description="ArchGuard: Neuro-Symbolic Referee for Architectural Drift Detection"
-    )
-    parser.add_argument(
-        "--architecture",
-        required=True,
-        help="Path to PlantUML architecture specification",
-    )
-    parser.add_argument(
-        "--code",
-        required=True,
-        help="Path to source code file or directory to analyze",
-    )
-    parser.add_argument(
-        "--output",
-        default="violations.json",
-        help="Output path for violations JSON (default: violations.json)",
-    )
-    parser.add_argument(
-        "--explain",
-        action="store_true",
-        help="Use Gemini API to generate natural language explanations",
-    )
-    parser.add_argument(
-        "--api-key",
-        help="Google Gemini API key (falls back to GEMINI_API_KEY env var)",
-    )
-    parser.add_argument(
-        "--cache",
-        action="store_true",
-        help="Cache per-file extraction results between runs (see Batch 5)",
-    )
-    parser.add_argument(
-        "--cache-dir",
-        default=None,
-        help="Directory for the extraction cache (default: .archguard_cache)",
-    )
-    parser.add_argument(
-        "-v",
-        "--verbose",
-        action="store_true",
-        help="Enable verbose logging",
-    )
+    The CLI now lives in archguard.cli (installed as the `archguard`
+    command). This keeps the old flat-flag invocation working by treating
+    it as `archguard analyze ...`. Prefer `archguard analyze` or
+    `python -m archguard analyze` - running this module directly triggers a
+    RuntimeWarning because the package __init__ already imports it.
+    """
+    import sys
 
-    args = parser.parse_args()
+    from archguard.cli import main as cli_main
 
-    if args.verbose:
-        import logging
-        from archguard.common.logger import set_log_level
-
-        set_log_level(logging.DEBUG)
-
-    # Initialize and run ArchGuard
-    referee = ArchGuard()
-    referee.load_architecture(args.architecture)
-    violations, explanations = referee.analyze(
-        args.code,
-        explain=args.explain,
-        api_key=args.api_key,
-        use_cache=args.cache,
-        cache_dir=args.cache_dir,
-    )
-    referee.export_violations(args.output, violations)
-
-    print(f"Analysis complete. {len(violations)} violations found.")
-    if explanations:
-        print(f"Generated {len(explanations.explanations)} explanations:")
-        for exp in explanations.explanations:
-            print(f"  - [{exp.confidence}] {exp.source_class} -> {exp.target_class}: {exp.explanation}")
-    elif args.explain:
-        print("Explanations were requested but unavailable (see log for details).")
+    sys.exit(cli_main(["analyze", *sys.argv[1:]]))
 
 
 if __name__ == "__main__":
