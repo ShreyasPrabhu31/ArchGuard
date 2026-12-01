@@ -284,30 +284,41 @@ class TestArchitectureGraph:
         targets = graph.get_allowed_targets("UserController")
         assert len(targets) == 0
 
-    def test_inheritance_edge_is_not_a_call_permission(self):
-        """Inheritance is a type relationship (is-a), not permission for one
-        class to call the other's methods - it must not make is_edge_allowed
-        return True, even though the edge is recorded."""
+    def test_inheritance_lets_child_call_parent_only(self):
+        """In UML the child depends on its parent, so a subclass may call its
+        declared superclass (e.g. super().__init__()) - but the edge is
+        directional: the parent may not call the child."""
         graph = ArchitectureGraph()
         graph.add_class(ArchitectureClass("BaseRepository", "Data Layer"))
         graph.add_class(ArchitectureClass("UserRepository", "Data Layer"))
         graph.add_edge(ArchitectureEdge("UserRepository", "BaseRepository", edge_type="inheritance"))
 
-        assert graph.is_edge_allowed("UserRepository", "BaseRepository") is False
-        assert len(graph.get_allowed_targets("UserRepository")) == 0
+        assert graph.is_edge_allowed("UserRepository", "BaseRepository") is True
+        assert graph.is_edge_allowed("BaseRepository", "UserRepository") is False
 
-    def test_realization_edge_is_not_a_call_permission(self):
+    def test_realization_lets_implementor_call_interface_only(self):
         graph = ArchitectureGraph()
         graph.add_class(ArchitectureClass("Repository", "Data Layer"))
         graph.add_class(ArchitectureClass("SqlRepository", "Data Layer"))
         graph.add_edge(ArchitectureEdge("SqlRepository", "Repository", edge_type="realization"))
 
-        assert graph.is_edge_allowed("SqlRepository", "Repository") is False
+        assert graph.is_edge_allowed("SqlRepository", "Repository") is True
+        assert graph.is_edge_allowed("Repository", "SqlRepository") is False
+
+    def test_inheritance_does_not_permit_calls_to_other_classes(self):
+        """Inheriting from a class grants nothing beyond calling that class."""
+        graph = ArchitectureGraph()
+        graph.add_class(ArchitectureClass("BaseRepository", "Data Layer"))
+        graph.add_class(ArchitectureClass("UserRepository", "Data Layer"))
+        graph.add_class(ArchitectureClass("UserController", "UI Layer"))
+        graph.add_edge(ArchitectureEdge("UserRepository", "BaseRepository", edge_type="inheritance"))
+
+        assert graph.get_allowed_targets("UserRepository") == {"BaseRepository"}
+        assert graph.is_edge_allowed("UserRepository", "UserController") is False
 
     def test_structural_edges_still_recorded_for_visibility(self):
-        """Even though inheritance/realization don't grant call permission,
-        they should still show up in the full edge set - dropping them
-        entirely would lose real structural information."""
+        """Inheritance/realization edges show up in the full edge set too,
+        so the relationship structure stays inspectable."""
         graph = ArchitectureGraph()
         graph.add_class(ArchitectureClass("BaseRepository", "Data Layer"))
         graph.add_class(ArchitectureClass("UserRepository", "Data Layer"))

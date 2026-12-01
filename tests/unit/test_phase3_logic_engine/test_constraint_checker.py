@@ -493,3 +493,52 @@ class TestIntraClassCalls:
         violations = ConstraintChecker(arch_graph, code_graph).find_circular_violations()
 
         assert any(v.type == "CIRCULAR_DEPENDENCY" for v in violations)
+
+
+class TestCallsToDeclaredParent:
+    """A subclass may call its declared parent (e.g. super().__init__()),
+    but only when the architecture actually declares that inheritance."""
+
+    CODE = (
+        "class BaseRepository:\n"
+        "    def __init__(self):\n"
+        "        self._rows = {}\n"
+        "\n"
+        "class BookRepository(BaseRepository):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+    )
+
+    def _detect(self, arch_graph):
+        from archguard.phase2_code_abstraction.code_graph_builder import CodeGraphBuilder
+        from archguard.phase2_code_abstraction.extractors.python_extractor import PythonExtractor
+        from archguard.phase3_logic_engine.violation_detector import ViolationDetector
+
+        code_graph = CodeGraphBuilder.build_from_extracted(
+            PythonExtractor().extract_from_string(self.CODE)
+        )
+        return ViolationDetector.detect(arch_graph, code_graph)
+
+    def _arch(self, with_inheritance):
+        arch_graph = ArchitectureGraph()
+        arch_graph.add_class(ArchitectureClass("BaseRepository", "data"))
+        arch_graph.add_class(ArchitectureClass("BookRepository", "data"))
+        if with_inheritance:
+            arch_graph.add_edge(
+                ArchitectureEdge("BookRepository", "BaseRepository", edge_type="inheritance")
+            )
+        return arch_graph
+
+    def test_super_call_allowed_when_inheritance_declared(self):
+        """Regression: this used to be reported as a DIRECT_VIOLATION."""
+        assert self._detect(self._arch(with_inheritance=True)) == set()
+
+    def test_super_call_flagged_when_inheritance_not_declared(self):
+        """Code inheriting from a class the architecture doesn't say it
+        should is still drift, and must still be reported."""
+        violations = self._detect(self._arch(with_inheritance=False))
+
+        assert any(
+            v.source_class == "BookRepository" and v.target_class == "BaseRepository"
+            for v in violations
+        )
